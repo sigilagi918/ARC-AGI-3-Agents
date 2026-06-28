@@ -52,6 +52,7 @@ class Swarm:
             "Accept": "application/json",
         }
         self.tags = tags.copy() if tags is not None else []
+        self.fixed_card_id = os.getenv("ARC_SCORECARD_ID")
         self._arc = Arcade()
 
         # Set up base tags for tracing
@@ -68,8 +69,12 @@ class Swarm:
         """The main orchestration loop, continues until all agents are done."""
 
         # submit start of scorecard
-        print("***** MAKING SCORECARD")
-        self.card_id = self.open_scorecard()
+        if self.fixed_card_id:
+            print(f"***** USING FIXED SCORECARD ID: {self.fixed_card_id}")
+            self.card_id = self.fixed_card_id
+        else:
+            print("***** MAKING SCORECARD")
+            self.card_id = self.open_scorecard()
 
         print(f"***** MAKING ALL AGENTS with card id: {self.card_id}")
         # create all the agents
@@ -120,6 +125,8 @@ class Swarm:
         return scorecard
 
     def open_scorecard(self) -> str:
+        if self.fixed_card_id:
+            return self.fixed_card_id
         return self._arc.open_scorecard(tags=self.tags)  # type: ignore[no-any-return]
 
     def close_scorecard(self, card_id: str) -> Optional[EnvironmentScorecard]:

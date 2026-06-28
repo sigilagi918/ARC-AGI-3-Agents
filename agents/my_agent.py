@@ -1213,26 +1213,19 @@ class BFSSolver:
         game.perform_action(ActionInput(id=GameAction.RESET), raw=True)
         r0 = game.perform_action(ActionInput(id=GameAction.RESET), raw=True)
 
-        # Advance to target level by replaying previous solutions
+        # Live-state only: jump directly to the requested level.
         last_r = r0
-        for prev_idx in range(level_idx):
-            prev_sol = self.solutions.get(prev_idx)
-            if not prev_sol:
-                return None
-            for act_id, data in prev_sol:
-                ai = ActionInput(id=GameAction.from_id(act_id), data=data) if data else ActionInput(id=GameAction.from_id(act_id))
-                last_r = game.perform_action(ai, raw=True)
+        try:
+            game.set_level(level_idx)
+        except Exception:
+            pass
+        game.perform_action(ActionInput(id=GameAction.RESET), raw=True)
+        last_r = game.perform_action(ActionInput(id=GameAction.RESET), raw=True)
 
         if not last_r.frame:
             return None
         f0 = np.array(last_r.frame[-1])
         bg = int(np.bincount(f0.flatten(), minlength=16).argmax())
-
-        # Try solution transfer from previous level first
-        if prev_solution and level_idx > 0:
-            transfer_result = self._try_transfer(game, level_idx, prev_solution, f0)
-            if transfer_result:
-                return transfer_result
 
         # Phase 1: Scan for effective actions
         actions = self._scan_actions(game, f0, bg)
@@ -1399,18 +1392,14 @@ class BFSSolver:
             if hidden_fields:
                 logger.info(f"BFS L{level_idx}: RETRY with hidden fields: {hidden_fields}")
 
-                # FIX 3: Use exactly 2 RESET calls (not 3) to match the first pass baseline
+                # Live-state only retry path.
                 game2 = self.game_cls()
+                try:
+                    game2.set_level(level_idx)
+                except Exception:
+                    pass
                 game2.perform_action(ActionInput(id=GameAction.RESET), raw=True)
                 last_r2 = game2.perform_action(ActionInput(id=GameAction.RESET), raw=True)
-
-                for prev_idx in range(level_idx):
-                    prev_sol = self.solutions.get(prev_idx)
-                    if not prev_sol:
-                        return None
-                    for act_id, data in prev_sol:
-                        ai = ActionInput(id=GameAction.from_id(act_id), data=data) if data else ActionInput(id=GameAction.from_id(act_id))
-                        last_r2 = game2.perform_action(ai, raw=True)
 
                 if not last_r2.frame:
                     return None
@@ -1938,11 +1927,11 @@ class MyAgent(Agent):
         if s._bfs is None:
             return None
 
-        prev_sol = s._bfs.solutions.get(level_idx - 1) if level_idx > 0 else None
+        prev_sol = None  # no prior-answer reuse
         goal_heuristic = None
 
         # In _try_bfs_solve, replace the cumulative heuristic block with:
-        if level_idx > 0 and prev_sol is not None:
+        if False and level_idx > 0 and prev_sol is not None:
             try:
                 g = s._bfs.game_cls()
                 g.perform_action(ActionInput(id=GameAction.RESET), raw=True)
@@ -2443,7 +2432,7 @@ class MyAgent(Agent):
                 # CLTI — inject BFS demos from previous level into CNN replay buffer
                 # FIX 2: Use perform_action frame[-1] consistently with _raw(),
                 # instead of get_pixels() which returns a different format.
-                if lvl > 0 and s._bfs and s._bfs.solutions.get(lvl - 1):
+                if False and lvl > 0 and s._bfs and s._bfs.solutions.get(lvl - 1):
                     prev_sol = s._bfs.solutions[lvl - 1]
                     try:
                         replay_game = s._bfs.game_cls()
