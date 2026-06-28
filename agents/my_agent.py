@@ -3287,19 +3287,7 @@ try:
                     pass
 
         def get(self, game_id, level_idx):
-            gid = str(game_id or "")
-            if gid.lower().startswith("ls20") and _sigil_os.getenv("LS20_USE_LEARNED_PLANS", "0") != "1":
-                return None
-            if _sigil_os.getenv("SIGIL_USE_PRIOR_PLAN_CACHE", "0") != "1":
-                return None
-            candidates = [gid, gid.split("-")[0]]
-            for key in candidates:
-                block = self.plans.get(key)
-                if not block:
-                    continue
-                route = block.get(str(level_idx)) if isinstance(block, dict) else None
-                if route:
-                    return route
+            """Prior-plan execution disabled."""
             return None
 
     _SIGIL_PRIORS = SigilPriorPlanCache()
@@ -3380,22 +3368,11 @@ try:
             except Exception:
                 pass
 
-            # Optional learned route execution before base policy. Default disabled.
+            # Prior-plan execution disabled: base policy only.
             try:
-                if _sigil_os.getenv("SIGIL_USE_PRIOR_PLAN_CACHE", "0") == "1":
-                    if lvl != getattr(self, "_sigil_prior_level", None):
-                        self._sigil_prior_level = lvl
-                        self._sigil_prior_route = _SIGIL_PRIORS.get(getattr(self, "game_id", ""), lvl) or None
-                        self._sigil_prior_step = 0
-                    route = getattr(self, "_sigil_prior_route", None)
-                    if route and self._sigil_prior_step < len(route):
-                        act = _sigil_action_from_step(route[self._sigil_prior_step])
-                        self._sigil_prior_step += 1
-                        if act is not None:
-                            if hasattr(self, "_sigil_obs"):
-                                self._sigil_obs.emit({"type": "prior_plan_action", "level": lvl, "step": self._sigil_prior_step, "action": getattr(act, "name", str(act))})
-                            self._sigil_pending = {"level": lvl, "frame_hash": curr_hash, "action": getattr(act, "name", str(act)), "data": getattr(act, "data", None)}
-                            return act
+                self._sigil_prior_route = None
+                self._sigil_prior_step = 0
+                self._sigil_prior_level = lvl
             except Exception:
                 pass
 

@@ -12,7 +12,7 @@ export SIGIL_OBSERVER_PATH="$HOME/arc3_logs/sigil_observer_vector.jsonl"
 export SIGIL_LOCAL_SUMMARY_PATH="$HOME/arc3_logs/sigil_arc3_local_summary.jsonl"
 export SIGIL_BRAILLE_GRAPH_PATH="$HOME/arc3_logs/sigil_braille_graph_trace.jsonl"
 
-export SIGIL_USE_PRIOR_PLAN_CACHE=1
+export SIGIL_USE_PRIOR_PLAN_CACHE=0
 export SIGIL_PRIOR_PLAN_PATH="$HOME/arc3_logs/sigil_arc3_prior_plans.json"
 
 export SIGIL_BLINDSIGHT=1
