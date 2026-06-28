@@ -1611,16 +1611,26 @@ def find_game_source_and_class(game_id, arc_env=None):
         logger.info(f"BFS: found game source at {src}, class={cls_name}")
         return src, cls_name
 
-    # Fallback: broad glob search
-    for pattern in [
-        f"/kaggle/input/**/{gid}.py",
-        f"/tmp/**/{gid}.py",
-        f"/kaggle/working/**/{gid}.py",
-    ]:
-        matches = glob.glob(pattern, recursive=True)
-        if matches:
-            src = matches[0]
-            content = open(src).read()[:2000]
+    # Fallback: explicit local-root search.
+    from pathlib import Path
+    roots = [
+        Path('/kaggle/input'),
+        Path('/tmp'),
+        Path('/kaggle/working'),
+        Path('/home/nine1eight/arc3_api_run/environment_files'),
+        Path('/home/nine1eight/arc_agi3_local/environment_files'),
+        Path('/home/nine1eight/arc3_clean/data/environment_files'),
+        Path('/home/nine1eight/arc_data/arc_prize_2026/environment_files'),
+    ]
+    for root in roots:
+        if not root.exists():
+            continue
+        for src_path in root.rglob(f'{gid}.py'):
+            src = str(src_path)
+            try:
+                content = open(src).read()[:2000]
+            except Exception:
+                content = ''
             m = re.search(r'class\s+(\w+)\s*\(', content)
             cls_name = m.group(1) if m else gid[0].upper() + gid[1:]
             logger.info(f"BFS: found game source at {src}, class={cls_name}")
@@ -3460,6 +3470,10 @@ try:
             "/kaggle/input/arc-prize-2026-arc-agi-3/environment_files",
             "/kaggle/working/environment_files",
             "/mnt/data/arc3pkg/environment_files",
+            "/home/nine1eight/arc3_api_run/environment_files",
+            "/home/nine1eight/arc_agi3_local/environment_files",
+            "/home/nine1eight/arc3_clean/data/environment_files",
+            "/home/nine1eight/arc_data/arc_prize_2026/environment_files",
             "./environment_files",
         ])
         out = []
@@ -4054,7 +4068,7 @@ try:
         def propose(self, agent, raw, lf, graph, base_action):
             if self._base_is_protected(agent, base_action):
                 return None, None, 'protected_base'
-            if not self.should_intervene(graph):
+            if not _v26_bool_env('SIGIL_SANDBOX_ALWAYS', '1') and not self.should_intervene(graph):
                 return None, None, 'below_threshold'
             avail = _v25_avail_ids(lf)
             sig = graph.get('sig', 'no_graph') if graph else 'no_graph'
@@ -4333,3 +4347,389 @@ except Exception as _ls20_outcome_e:
     except Exception:
         pass
 # =====================================================================
+
+
+# =====================================================================
+# SigilAGI ARC-AGI-3 v26 — internal sandbox recreation + multi-run planner
+# =====================================================================
+#
+# This late wrapper reconstructs the current level inside a fresh local game
+# instance and runs bounded rollouts from that sandbox. It does not use prior
+# answers or cross-level reuse; it only replays the current level's own action
+# history so the agent can choose from multiple internal game runs before acting.
+try:
+    import os as _v26_os
+
+    def _v26_safe_action_id(action):
+        try:
+            return _v25_action_id(action)
+        except Exception:
+            return None
+
+    def _v26_action_from_id(aid, data=None):
+        try:
+            return _v25_make_action(aid, data)
+        except Exception:
+            return None
+
+    class SigilSandboxPlannerV26:
+        def __init__(self):
+            self._cache = {}
+            self._route_cache = {}
+            self._last_choice = None
+
+        def _hist_key(self, history):
+            key = []
+            for aid, data in history[-24:]:
+                if isinstance(data, dict):
+                    data = tuple(sorted((k, int(v)) for k, v in data.items() if k in ("x", "y")))
+                key.append((int(aid), data))
+            return tuple(key)
+
+        def _rebuild(self, agent, history=None):
+            game_cls = getattr(agent, "_sigil_sandbox_game_cls", None)
+            if game_cls is None:
+                bfs = getattr(agent, "_bfs", None)
+                game_cls = getattr(bfs, "game_cls", None)
+            if not game_cls:
+                return None, None
+            try:
+                game = game_cls()
+                game.perform_action(ActionInput(id=GameAction.RESET), raw=True)
+                r0 = game.perform_action(ActionInput(id=GameAction.RESET), raw=True)
+                if not getattr(r0, "frame", None):
+                    return None, None
+                last_frame = np.asarray(r0.frame[-1], dtype=np.int64)
+                for aid, data in list(history if history is not None else getattr(agent, "_sigil_action_history", [])):
+                    act = _v26_action_from_id(aid, data)
+                    if act is None:
+                        continue
+                    ai = ActionInput(id=act, data=data) if data else ActionInput(id=act)
+                    r = game.perform_action(ai, raw=True)
+                    if getattr(r, "frame", None):
+                        last_frame = np.asarray(r.frame[-1], dtype=np.int64)
+                return game, last_frame
+            except Exception as e:
+                try:
+                    logger.warning(f"[SIGIL_V26] rebuild error {type(e).__name__}: {e}\n{traceback.format_exc(limit=2)}")
+                except Exception:
+                    pass
+                return None, None
+
+        def _score_frame(self, prev_frame, frame, prev_level, level, state, changed, path_len, avail_count):
+            score = 0.0
+            if state is GameState.WIN:
+                score += 100000.0
+            if level > prev_level:
+                score += 50000.0 * (level - prev_level)
+            if changed:
+                score += min(500.0, float(changed) * 2.5)
+            else:
+                score -= 5.0
+            if prev_frame is not None and frame is not None:
+                diff_ratio = float(np.mean(prev_frame != frame))
+                score += diff_ratio * 120.0
+                prev_bg = int(np.bincount(prev_frame.ravel(), minlength=16).argmax())
+                curr_bg = int(np.bincount(frame.ravel(), minlength=16).argmax())
+                if prev_bg == curr_bg:
+                    score += 3.0
+            if path_len <= 2:
+                score += 8.0
+            score += max(0.0, 12.0 - float(avail_count))
+            return score
+
+        def _candidate_actions(self, agent, raw, lf):
+            avail = _v25_avail_ids(lf)
+            actions = []
+            for aid in [1, 2, 3, 4, 5]:
+                if aid in avail:
+                    actions.append((_v26_action_from_id(aid), None, f"move_{aid}"))
+            if 6 in avail:
+                click_limit = int(_v26_os.getenv("SIGIL_SANDBOX_CLICK_LIMIT", "16"))
+                for cand in SigilBrailleGridGraphV25.click_candidates(raw, prev_frame=None, limit=click_limit):
+                    data = {"x": int(cand["x"]), "y": int(cand["y"])}
+                    actions.append((_v26_action_from_id(6, data), data, "click"))
+            return [a for a in actions if a[0] is not None]
+
+        def _rollout(self, agent, base_path, action, data, root_level, depth=2):
+            try:
+                path = list(base_path)
+                act_id = _v26_safe_action_id(action)
+                if act_id is None:
+                    return None
+                path.append((int(act_id), data))
+                game, root_frame = self._rebuild(agent, path[:-1])
+                if game is None or root_frame is None:
+                    return None
+                result = game.perform_action(ActionInput(id=action, data=data) if data else ActionInput(id=action), raw=True)
+                if not getattr(result, "frame", None):
+                    return None
+                frame = np.asarray(result.frame[-1], dtype=np.int64)
+                lvl = int(getattr(result, "levels_completed", root_level) or root_level)
+                state = getattr(result, "state", None)
+                changed = int(np.sum(root_frame != frame)) if root_frame is not None else 0
+                avail_count = len(getattr(game, "_available_actions", []) or [])
+                score = self._score_frame(root_frame, frame, root_level, lvl, state, changed, len(path), avail_count)
+                chosen = (int(act_id), data)
+
+                if depth <= 1 or state is GameState.WIN or lvl > root_level:
+                    return score, chosen, result
+
+                child_candidates = self._candidate_actions(agent, frame, result)
+                if not child_candidates:
+                    return score, chosen, result
+
+                probe_orders = [
+                    child_candidates[:6],
+                    list(reversed(child_candidates[:6])),
+                    child_candidates[1:7] + child_candidates[:1],
+                ]
+                best_child_score = -1e18
+                for order in probe_orders:
+                    for child_action, child_data, _src in order[:6]:
+                        if child_action is None:
+                            continue
+                        child_path = path + [(_v26_safe_action_id(child_action), child_data)]
+                        child_game, child_root = self._rebuild(agent, child_path[:-1])
+                        if child_game is None or child_root is None:
+                            continue
+                        child_result = child_game.perform_action(ActionInput(id=child_action, data=child_data) if child_data else ActionInput(id=child_action), raw=True)
+                        if not getattr(child_result, "frame", None):
+                            continue
+                        child_frame = np.asarray(child_result.frame[-1], dtype=np.int64)
+                        child_level = int(getattr(child_result, "levels_completed", lvl) or lvl)
+                        child_state = getattr(child_result, "state", None)
+                        child_changed = int(np.sum(frame != child_frame))
+                        child_avail = len(getattr(child_game, "_available_actions", []) or [])
+                        child_score = self._score_frame(frame, child_frame, lvl, child_level, child_state, child_changed, len(child_path), child_avail)
+                        if child_state is GameState.WIN or child_level > lvl:
+                            child_score += 10000.0
+                        if child_score > best_child_score:
+                            best_child_score = child_score
+                if best_child_score > -1e17:
+                    score += 0.6 * best_child_score
+                return score, chosen, result
+            except Exception:
+                return None
+
+        def choose(self, agent, frames, lf, raw):
+            if getattr(agent, "_bfs_solution", None):
+                return None
+            if getattr(agent, "_sigil_prior_route", None):
+                return None
+            if raw is None:
+                return None
+            if getattr(lf, "state", None) in (GameState.NOT_PLAYED, GameState.GAME_OVER):
+                return None
+
+            root_game, root_frame = self._rebuild(agent)
+            if root_game is None:
+                try:
+                    logger.info("[SIGIL_V26] rebuild failed")
+                except Exception:
+                    pass
+                return None
+            root_level = int(getattr(lf, "levels_completed", 0) or 0)
+            state_sig = SigilBrailleGridGraphV25.signature(raw)[0]
+            route_key = (root_level, state_sig)
+
+            cached_route = self._route_cache.get(route_key)
+            route_idx = getattr(agent, "_sigil_route_idx", 0)
+            if cached_route and route_idx < len(cached_route):
+                act_id, data = cached_route[route_idx]
+                action = _v26_action_from_id(act_id, data)
+                if action is not None:
+                    try:
+                        agent._sigil_route_key = route_key
+                        agent._sigil_route = cached_route
+                        agent._sigil_route_idx = route_idx + 1
+                    except Exception:
+                        pass
+                    return action
+
+            bfs_solver = getattr(self, "_bfs_solver", None)
+            if bfs_solver is not None:
+                try:
+                    orig_game_cls = bfs_solver.game_cls
+                    bfs_solver.game_cls = lambda _g=root_game: copy.deepcopy(_g)
+                    route = bfs_solver.solve_level(0, prev_solution=None)
+                except Exception as e:
+                    try:
+                        logger.warning(f"[SIGIL_V26] bfs solve error {type(e).__name__}: {e}")
+                    except Exception:
+                        pass
+                    route = None
+                finally:
+                    try:
+                        bfs_solver.game_cls = orig_game_cls
+                    except Exception:
+                        pass
+                if route:
+                    self._route_cache[route_key] = route
+                    try:
+                        agent._sigil_route_key = route_key
+                        agent._sigil_route = route
+                        agent._sigil_route_idx = 1
+                    except Exception:
+                        pass
+                    act_id, data = route[0]
+                    action = _v26_action_from_id(act_id, data)
+                    if action is not None:
+                        return action
+            history = getattr(agent, "_sigil_action_history", [])
+            key = (root_level, getattr(lf, "state", None), self._hist_key(history), SigilBrailleGridGraphV25.signature(raw)[0])
+            cached = self._cache.get(key)
+            if cached is not None:
+                return cached
+
+            candidates = self._candidate_actions(agent, raw, lf)
+            if not candidates:
+                return None
+
+            best = None
+            best_score = -1e18
+            candidate_orders = [
+                candidates[:12],
+                list(reversed(candidates[:12])),
+                sorted(candidates[:12], key=lambda item: (0 if _v26_safe_action_id(item[0]) in (6,) else 1, item[2])),
+            ]
+            for order in candidate_orders:
+                for action, data, source in order:
+                    rollout = self._rollout(agent, history, action, data, root_level, depth=2)
+                    if rollout is None:
+                        continue
+                    score, chosen, result = rollout
+                    if score > best_score:
+                        best_score = score
+                        best = (chosen, result, source)
+
+            if best is None:
+                return None
+            (aid, data), result, source = best
+            action = _v26_action_from_id(aid, data)
+            if action is None:
+                return None
+            try:
+                self._cache[key] = action
+                self._last_choice = {"aid": aid, "data": data, "source": source, "score": best_score}
+            except Exception:
+                pass
+            return action
+
+    def _install_sigil_v26_sandbox_patch():
+        if getattr(MyAgent, "_sigil_v26_sandbox_patch", False):
+            return False
+        old_init = MyAgent.__init__
+        old_choose = MyAgent.choose_action
+
+        def __init__v26(self, *a, **kw):
+            old_init(self, *a, **kw)
+            try:
+                self._sigil_sandbox = SigilSandboxPlannerV26()
+                self._sigil_action_history = []
+                self._sigil_sandbox_game_cls = None
+                self._sigil_bfs_solver = None
+                src, cls = find_game_source_and_class(getattr(self, "game_id", ""), getattr(self, "arc_env", None))
+                if src:
+                    spec = importlib.util.spec_from_file_location("sigil_sandbox_game_mod", src)
+                    mod = importlib.util.module_from_spec(spec)
+                    if spec and spec.loader:
+                        spec.loader.exec_module(mod)
+                        self._sigil_sandbox_game_cls = getattr(mod, cls, None)
+                        try:
+                            self._sigil_bfs_solver = BFSSolver(src, cls, scan_timeout=2, bfs_timeout=8)
+                            self._sigil_bfs_solver.load()
+                        except Exception as e:
+                            try:
+                                logger.warning(f"SIGIL_V26_BFS_SOLVER_INIT_ERROR {type(e).__name__}: {e}")
+                            except Exception:
+                                pass
+                self._sigil_prev_level = int(getattr(self.frames[-1], "levels_completed", 0) or 0)
+                self._sigil_prev_state = getattr(self.frames[-1], "state", None)
+                logger.info(f"[SIGIL_V26_INIT] sandbox planner active for {getattr(self, 'game_id', None)} | game_cls_loaded={self._sigil_sandbox_game_cls is not None}")
+            except Exception as e:
+                try:
+                    logger.warning(f"SIGIL_V26_INIT_ERROR {type(e).__name__}: {e}")
+                except Exception:
+                    pass
+
+        def choose_action_v26(self, frames, lf):
+            raw = None
+            try:
+                raw = self._raw(lf)
+            except Exception:
+                try:
+                    raw = np.asarray(getattr(lf, "frame", None))[-1]
+                except Exception:
+                    raw = None
+
+            lvl = int(getattr(lf, "levels_completed", 0) or 0)
+            state = getattr(lf, "state", None)
+
+            if lvl != getattr(self, "_sigil_prev_level", lvl) or state in (GameState.NOT_PLAYED, GameState.GAME_OVER):
+                if lvl != getattr(self, "_sigil_prev_level", lvl):
+                    self._sigil_action_history = []
+                self._sigil_prev_level = lvl
+                self._sigil_prev_state = state
+
+            planned = None
+            try:
+                if getattr(self, "_sigil_sandbox", None) is not None and raw is not None:
+                    planned = self._sigil_sandbox.choose(self, frames, lf, raw)
+            except Exception as e:
+                try:
+                    logger.warning(f"SIGIL_V26_SANDBOX_ERROR {type(e).__name__}: {e}")
+                except Exception:
+                    pass
+
+            action = planned if planned is not None else old_choose(self, frames, lf)
+
+            try:
+                if planned is not None and getattr(self, "_sigil_v25_blindsight", None) is not None and raw is not None:
+                    graph = getattr(self, "_sigil_v25_last_graph", None) or SigilBrailleGridGraphV25.graph(raw)
+                    data = getattr(action, "action_data", None)
+                    payload = None
+                    if data is not None:
+                        try:
+                            payload = data.model_dump()
+                        except Exception:
+                            try:
+                                payload = dict(data)
+                            except Exception:
+                                payload = None
+                    self._sigil_v25_blindsight.mark_pending(self, graph, lf, action, "sandbox", payload)
+            except Exception:
+                pass
+
+            try:
+                aid = _v26_safe_action_id(action)
+                if aid is not None:
+                    data = None
+                    try:
+                        data = action.action_data.model_dump()
+                    except Exception:
+                        try:
+                            data = dict(getattr(action, "data", {}) or {})
+                        except Exception:
+                            data = None
+                    if isinstance(data, dict):
+                        data = {k: int(v) for k, v in data.items() if k in ("x", "y")}
+                    self._sigil_action_history.append((int(aid), data))
+            except Exception:
+                pass
+
+            return action
+
+        MyAgent.__init__ = __init__v26
+        MyAgent.choose_action = choose_action_v26
+        MyAgent._sigil_v26_sandbox_patch = True
+        return True
+
+    if _install_sigil_v26_sandbox_patch():
+        print("[OK] SigilAGI ARC-AGI-3 v26 sandbox recreation + multi-run planner active", flush=True)
+except Exception as _sigil_v26_e:
+    try:
+        print("[SIGIL_V26_PATCH_ERROR]", type(_sigil_v26_e).__name__, _sigil_v26_e, flush=True)
+    except Exception:
+        pass
+
