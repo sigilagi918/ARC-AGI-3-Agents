@@ -1,0 +1,13 @@
+{
+  "id": "wethepeople918/powerglove-ultimate-v26",
+  "title": "PowerGlove Ultimate v26",
+  "code_file": "submission.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": false,
+  "competition_sources": [
+    "arc-prize-2026-arc-agi-3"
+  ]
+}

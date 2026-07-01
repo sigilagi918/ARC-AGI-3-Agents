@@ -5,11 +5,13 @@ from .agent import Agent, Playback
 from .recorder import Recorder
 from .swarm import Swarm
 from .my_agent import MyAgent
+from .sigilsearch_agent import SigilSearchAgent
 
 load_dotenv()
 
 AVAILABLE_AGENTS: dict[str, Type[Agent]] = {
     "myagent": MyAgent,
+    "sigilsearch": SigilSearchAgent,
 }
 
 for rec in Recorder.list():
@@ -22,4 +24,5 @@ __all__ = [
     "Playback",
     "AVAILABLE_AGENTS",
     "MyAgent",
+    "SigilSearchAgent",
 ]
